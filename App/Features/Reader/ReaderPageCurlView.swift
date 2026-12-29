@@ -426,20 +426,24 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
             let token = transitionToken
             pageVC.view.isUserInteractionEnabled = false
 
-            // Safety fallback in case UIKit drops a page-curl completion callback during rotation.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
-                guard let self, self.transitionToken == token, self.isAnimatingTransition else { return }
+            // This is an explicit command, not a cancellable finger drag. UIKit can
+            // skip the animation or omit its callback even after replacing the page.
+            // Settle the actual front once, unless a newer layout superseded the turn.
+            let settle: @MainActor () -> Void = { [weak self, weak pageVC] in
+                guard let self, let pageVC, self.transitionToken == token else { return }
+                self.transitionToken &+= 1
                 self.isAnimatingTransition = false
-                self.pageViewController?.view.isUserInteractionEnabled = true
+                pageVC.view.isUserInteractionEnabled = true
+                if pageVC.viewControllers?.first !== target {
+                    self.show(target, in: pageVC)
+                }
+                completion(pageVC.viewControllers?.first === target)
             }
-
             let back = makeBack(after: direction == .forward ? currentPageIndex : currentPageIndex - 1)
-            pageVC.setViewControllers([target, back], direction: direction, animated: true) { [weak self] finished in
-                guard let self, self.transitionToken == token else { return }
-                self.isAnimatingTransition = false
-                self.pageViewController?.view.isUserInteractionEnabled = true
-                completion(finished)
+            pageVC.setViewControllers([target, back], direction: direction, animated: true) { _ in
+                settle()
             }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { settle() }
         }
 
         // MARK: - UIPageViewControllerDataSource
