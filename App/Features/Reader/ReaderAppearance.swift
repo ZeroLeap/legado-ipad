@@ -23,7 +23,7 @@ struct ReaderStylePreset: Identifiable {
         .init(id: "preset3", name: "预设3", background: UIColor(hex: 0xC2D8AA), foreground: UIColor(hex: 0x596C44)),
         .init(id: "preset4", name: "预设4", background: UIColor(hex: 0xDBB8E2), foreground: UIColor(hex: 0x68516C)),
         .init(id: "preset5", name: "预设5", background: UIColor(hex: 0xABCEE0), foreground: UIColor(hex: 0x3D4C54)),
-        .init(id: "night", name: "夜间", background: UIColor(hex: 0x000000), foreground: UIColor(hex: 0xADADAD))
+        .init(id: "night", name: "夜间", background: UIColor(hex: 0x1C1C1E), foreground: UIColor(hex: 0xB6B3AE))
     ]
     static let eInk = ReaderStylePreset(
         id: "eink",

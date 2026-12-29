@@ -1,6 +1,19 @@
 import SwiftUI
 import UIKit
 
+struct ReaderSpreadLayout {
+    let width: CGFloat
+    let twoColumns: Bool
+
+    init(size: CGSize, maxWidth: CGFloat, allowsTwoColumns: Bool, fontSize: CGFloat, padding: CGFloat) {
+        // Use window geometry (including Split View), not screen orientation.
+        let columnWidth = min(size.width / 2, maxWidth)
+        twoColumns = allowsTwoColumns && size.width > size.height && size.width >= 900
+            && columnWidth - padding - 8 >= 16 * fontSize
+        width = twoColumns ? columnWidth * 2 : min(size.width, maxWidth)
+    }
+}
+
 struct ReaderPageCurlView: UIViewControllerRepresentable {
     let configuration: ReaderTextView
     let paperBackgroundColor: UIColor
@@ -10,6 +23,9 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
     let previousChapterTitle: String?
     let nextChapterTitle: String?
     let columnMaxWidth: CGFloat
+    let twoColumns: Bool
+
+    private var curls: Bool { configuration.pageAnimation == 2 && !configuration.isEInkMode }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -41,6 +57,8 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
         private var lastViewportSize = CGSize.zero
         private var lastJumpPosition: Int?
         private var pendingPosition: Int?
+        // Reflow can change the first line on screen. Only navigation changes this anchor.
+        private var readingAnchor = 0
         private var isAnimatingTransition = false
         private var isInteractiveTransition = false
         private var transitionToken = 0
@@ -63,12 +81,21 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
             host.view.backgroundColor = parent.paperBackgroundColor
 
             let pageVC = UIPageViewController(
-                transitionStyle: .pageCurl,
+                transitionStyle: parent.curls ? .pageCurl : .scroll,
                 navigationOrientation: .horizontal,
-                options: [.spineLocation: UIPageViewController.SpineLocation.min.rawValue]
+                options: parent.curls ? [.spineLocation: UIPageViewController.SpineLocation.min.rawValue] : nil
             )
-            pageVC.isDoubleSided = false
-            pageVC.dataSource = self
+            if parent.curls {
+                pageVC.isDoubleSided = true
+                pageVC.dataSource = self
+            } else {
+                // Keep the cover, slide and instant modes on the same two-column document.
+                for direction: UISwipeGestureRecognizer.Direction in [.left, .right] {
+                    let swipe = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipe(_:)))
+                    swipe.direction = direction
+                    host.view.addGestureRecognizer(swipe)
+                }
+            }
             pageVC.delegate = self
             pageVC.view.backgroundColor = parent.paperBackgroundColor
             pageVC.view.translatesAutoresizingMaskIntoConstraints = false
@@ -114,6 +141,8 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
             displayLink?.invalidate()
             displayLink = nil
             hostController?.onViewportLayout = nil
+            transitionToken &+= 1
+            document = nil
         }
 
         func bindCommandBridge() {
@@ -164,7 +193,7 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
                 if chapterChanged || document == nil {
                     targetPosition = newParent.configuration.requestedPosition
                 } else {
-                    targetPosition = pendingPosition ?? currentCharacterPosition()
+                    targetPosition = pendingPosition ?? readingAnchor
                 }
                 rebuildDocument(viewportSize: viewportSize, targetPosition: targetPosition, resetChapter: chapterChanged)
             }
@@ -182,7 +211,7 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
             let sizeChanged = abs(size.width - lastViewportSize.width) > 0.5
                 || abs(size.height - lastViewportSize.height) > 0.5
             if document == nil || sizeChanged {
-                let position = pendingPosition ?? (document == nil ? parent.configuration.requestedPosition : currentCharacterPosition())
+                let position = pendingPosition ?? (document == nil ? parent.configuration.requestedPosition : readingAnchor)
                 rebuildDocument(viewportSize: size, targetPosition: position, resetChapter: document == nil)
             }
         }
@@ -190,8 +219,7 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
         private func makeLayoutKey(for state: ReaderPageCurlView, viewportSize: CGSize) -> String {
             let c = state.configuration
             let bgHash = state.backgroundImage?.hashValue ?? 0
-            let colKey = state.columnMaxWidth.isFinite ? Int(state.columnMaxWidth.rounded()) : -1
-            return "\(c.text.hashValue)|\(c.title)|\(c.isVolume)|\(c.scrollTypographyKey)|\(state.paperBackgroundColor.hash)|\(bgHash)|\(colKey)|\(Int(viewportSize.width.rounded()))x\(Int(viewportSize.height.rounded()))"
+            return "\(c.text.hashValue)|\(c.title)|\(c.isVolume)|\(c.scrollTypographyKey)|\(state.paperBackgroundColor.hash)|\(bgHash)|\(state.columnMaxWidth)|\(state.twoColumns)|\(Int(viewportSize.width.rounded()))x\(Int(viewportSize.height.rounded()))"
         }
 
         private func rebuildDocument(viewportSize: CGSize, targetPosition: Int, resetChapter: Bool) {
@@ -209,26 +237,27 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
                 configuration: parent.configuration,
                 viewportSize: viewportSize,
                 columnMaxWidth: parent.columnMaxWidth,
+                twoColumns: parent.twoColumns,
                 paperBackgroundColor: parent.paperBackgroundColor,
                 backgroundImage: parent.backgroundImage
             )
             document = built
             let targetIndex = built.pageIndex(forCharacterPosition: targetPosition)
             currentPageIndex = targetIndex
+            readingAnchor = built.anchor(for: targetPosition, pageIndex: targetIndex)
             pendingPosition = nil
 
             let controller = makePageController(index: targetIndex, document: built)
             // Flush UIPageViewController's cached neighbor controllers before resetting
             // non-animated state so chapter/style changes never show stale pages.
-            pageVC.dataSource = nil
-            pageVC.dataSource = self
-            pageVC.setViewControllers([controller], direction: .forward, animated: false)
+            show(controller, at: targetIndex, in: pageVC)
             reportMetrics(document: built, pageIndex: targetIndex, notifyPageChanged: false, resetChapter: resetChapter)
         }
 
         private func jumpToCharacterPosition(_ position: Int) {
             guard let document, let pageVC = pageViewController else { return }
             let targetIndex = document.pageIndex(forCharacterPosition: position)
+            readingAnchor = document.anchor(for: position, pageIndex: targetIndex)
             guard targetIndex != currentPageIndex || !(pageVC.viewControllers?.first is ReaderCurlPageViewController) else {
                 reportMetrics(document: document, pageIndex: targetIndex, notifyPageChanged: false, resetChapter: false)
                 return
@@ -239,10 +268,23 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
             pageVC.view.isUserInteractionEnabled = true
             currentPageIndex = targetIndex
             let controller = makePageController(index: targetIndex, document: document)
-            pageVC.dataSource = nil
-            pageVC.dataSource = self
-            pageVC.setViewControllers([controller], direction: .forward, animated: false)
+            show(controller, at: targetIndex, in: pageVC)
             reportMetrics(document: document, pageIndex: targetIndex, notifyPageChanged: true, resetChapter: false)
+        }
+
+        private func show(_ front: UIViewController, at index: Int, in pageVC: UIPageViewController) {
+            if parent.curls {
+                pageVC.dataSource = nil
+                pageVC.dataSource = self
+            }
+            let faces = parent.curls ? [front, makeBack(after: index - 1)] : [front]
+            pageVC.setViewControllers(faces, direction: .forward, animated: false)
+        }
+
+        private func makeBack(after index: Int) -> ReaderPaperBackController {
+            ReaderPaperBackController(
+                leftIndex: index, color: parent.paperBackgroundColor, image: parent.backgroundImage
+            )
         }
 
         private func currentCharacterPosition() -> Int {
@@ -254,11 +296,12 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
             let safeIndex = min(max(pageIndex, 0), max(document.pages.count - 1, 0))
             let current = safeIndex + 1
             let total = max(document.pages.count, 1)
-            let position = document.characterPosition(forPageIndex: safeIndex)
+            let position = readingAnchor
             let ranges = document.contentRanges
             let generation = chapterGeneration
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.chapterGeneration == generation else { return }
+                guard let self, self.chapterGeneration == generation, self.document === document,
+                      self.currentPageIndex == safeIndex, self.readingAnchor == position else { return }
                 if self.parent.configuration.currentPage != current {
                     self.parent.configuration.currentPage = current
                 }
@@ -342,6 +385,7 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
             animateTurn(to: targetVC, direction: navDirection) { [weak self] completed in
                 guard let self, completed else { return }
                 self.currentPageIndex = targetIndex
+                self.readingAnchor = document.characterPosition(forPageIndex: targetIndex)
                 self.reportMetrics(document: document, pageIndex: targetIndex, notifyPageChanged: true, resetChapter: false)
             }
         }
@@ -352,6 +396,26 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
             completion: @escaping (Bool) -> Void
         ) {
             guard let pageVC = pageViewController else { return }
+            if !parent.curls {
+                let mode = parent.configuration.isEInkMode ? 4 : parent.configuration.pageAnimation
+                if mode == 0 || mode == 1 {
+                    let animation = CATransition()
+                    animation.duration = 0.3
+                    animation.type = mode == 1 ? .push : (direction == .forward ? .reveal : .moveIn)
+                    animation.subtype = direction == .forward ? .fromRight : .fromLeft
+                    pageVC.view.layer.add(animation, forKey: "reader-page")
+                    isAnimatingTransition = true
+                    transitionToken &+= 1
+                    let token = transitionToken
+                    DispatchQueue.main.asyncAfter(deadline: .now() + animation.duration) { [weak self] in
+                        guard let self, self.transitionToken == token else { return }
+                        self.isAnimatingTransition = false
+                    }
+                }
+                pageVC.setViewControllers([target], direction: direction, animated: false)
+                completion(true)
+                return
+            }
             isAnimatingTransition = true
             transitionToken &+= 1
             let token = transitionToken
@@ -364,7 +428,8 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
                 self.pageViewController?.view.isUserInteractionEnabled = true
             }
 
-            pageVC.setViewControllers([target], direction: direction, animated: true) { [weak self] finished in
+            let back = makeBack(after: direction == .forward ? currentPageIndex : currentPageIndex - 1)
+            pageVC.setViewControllers([target, back], direction: direction, animated: true) { [weak self] finished in
                 guard let self, self.transitionToken == token else { return }
                 self.isAnimatingTransition = false
                 self.pageViewController?.view.isUserInteractionEnabled = true
@@ -378,28 +443,34 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
             _ pageViewController: UIPageViewController,
             viewControllerBefore viewController: UIViewController
         ) -> UIViewController? {
-            guard let document else { return nil }
-            if let pageVC = viewController as? ReaderCurlPageViewController {
-                if pageVC.pageIndex > 0 {
-                    return makePageController(index: pageVC.pageIndex - 1, document: document)
-                }
-                return parent.canGoPreviousChapter ? makeBoundaryController(direction: -1) : nil
-            }
-            return nil
+            neighbor(of: viewController, forward: false)
         }
 
         func pageViewController(
             _ pageViewController: UIPageViewController,
             viewControllerAfter viewController: UIViewController
         ) -> UIViewController? {
+            neighbor(of: viewController, forward: true)
+        }
+
+        // UIKit walks two faces for every turn with a single spine and double-sided paper.
+        // Back i lies between screen i and i+1, including the two chapter boundaries.
+        private func neighbor(of face: UIViewController, forward: Bool) -> UIViewController? {
             guard let document else { return nil }
-            if let pageVC = viewController as? ReaderCurlPageViewController {
-                if pageVC.pageIndex + 1 < document.pages.count {
-                    return makePageController(index: pageVC.pageIndex + 1, document: document)
+            if let back = face as? ReaderPaperBackController {
+                let target = back.leftIndex + (forward ? 1 : 0)
+                if document.pages.indices.contains(target) {
+                    return makePageController(index: target, document: document)
                 }
-                return parent.canGoNextChapter ? makeBoundaryController(direction: 1) : nil
+                if target == -1 && parent.canGoPreviousChapter { return makeBoundaryController(direction: -1) }
+                if target == document.pages.count && parent.canGoNextChapter { return makeBoundaryController(direction: 1) }
+                return nil
             }
-            return nil
+            guard let front = face as? ReaderCurlPageViewController, front.document === document else { return nil }
+            let next = front.pageIndex + (forward ? 1 : -1)
+            guard document.pages.indices.contains(next)
+                    || (forward ? parent.canGoNextChapter : parent.canGoPreviousChapter) else { return nil }
+            return makeBack(after: min(front.pageIndex, next))
         }
 
         // MARK: - UIPageViewControllerDelegate
@@ -421,9 +492,12 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
             isInteractiveTransition = false
             isAnimatingTransition = false
             pageViewController.view.isUserInteractionEnabled = true
-            guard completed, let visible = pageViewController.viewControllers?.first else { return }
-            if let pageVC = visible as? ReaderCurlPageViewController, let document {
+            guard completed, let visible = pageViewController.viewControllers?.first(where: {
+                !($0 is ReaderPaperBackController)
+            }) else { return }
+            if let pageVC = visible as? ReaderCurlPageViewController, let document, pageVC.document === document {
                 currentPageIndex = pageVC.pageIndex
+                readingAnchor = document.characterPosition(forPageIndex: currentPageIndex)
                 didCommitBoundary = false
                 reportMetrics(document: document, pageIndex: pageVC.pageIndex, notifyPageChanged: true, resetChapter: false)
             } else if let boundary = visible as? ReaderCurlBoundaryViewController {
@@ -438,6 +512,10 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
                 return !isAnimatingTransition
             }
             return true
+        }
+
+        @objc private func handleSwipe(_ gesture: UISwipeGestureRecognizer) {
+            turnPage(gesture.direction == .left ? 1 : -1)
         }
 
         @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
@@ -503,7 +581,7 @@ final class ReaderCurlHostViewController: UIViewController {
 }
 
 @MainActor
-private struct ReaderCurlPage {
+struct ReaderCurlColumn {
     let glyphRange: NSRange
     let characterRange: NSRange
     let offset: CGFloat
@@ -511,7 +589,13 @@ private struct ReaderCurlPage {
 }
 
 @MainActor
-private final class ReaderCurlDocument {
+struct ReaderCurlPage {
+    let columns: ArraySlice<ReaderCurlColumn>
+    let characterRange: NSRange
+}
+
+@MainActor
+final class ReaderCurlDocument {
     let textStorage: NSTextStorage
     let layoutManager: NSLayoutManager
     let textContainer: NSTextContainer
@@ -519,6 +603,7 @@ private final class ReaderCurlDocument {
     let contentRanges: [NSRange]
     let prefixLength: Int
     let contentLength: Int
+    let columnWidth: CGFloat
     let textOriginX: CGFloat
     let textOriginY: CGFloat
     let viewportHeight: CGFloat
@@ -529,6 +614,7 @@ private final class ReaderCurlDocument {
         configuration c: ReaderTextView,
         viewportSize: CGSize,
         columnMaxWidth: CGFloat,
+        twoColumns: Bool,
         paperBackgroundColor: UIColor,
         backgroundImage: UIImage?
     ) {
@@ -537,8 +623,10 @@ private final class ReaderCurlDocument {
         let totalContentLength = c.text.utf16.count
         self.contentLength = totalContentLength
 
-        let effectiveColumnWidth = min(viewportSize.width, max(columnMaxWidth, 320))
-        let sideMargin = max(0, (viewportSize.width - effectiveColumnWidth) / 2)
+        let count = twoColumns ? 2 : 1
+        let effectiveColumnWidth = min(viewportSize.width / CGFloat(count), max(columnMaxWidth, 320))
+        self.columnWidth = effectiveColumnWidth
+        let sideMargin = max(0, (viewportSize.width - effectiveColumnWidth * CGFloat(count)) / 2)
         let horizontalPadding = CGFloat(c.paddingLeft + c.paddingRight)
         let textWidth = max(effectiveColumnWidth - horizontalPadding, 40)
         let topInset = CGFloat(c.paddingTop + c.headerInset)
@@ -568,12 +656,12 @@ private final class ReaderCurlDocument {
         storage.addLayoutManager(manager)
         manager.ensureLayout(for: container)
 
-        var computed: [ReaderCurlPage] = []
+        var computed: [ReaderCurlColumn] = []
         var startY: CGFloat = 0
         var endY: CGFloat = 0
         var startGlyph = 0
         var endGlyph = 0
-        func appendPage() {
+        func appendColumn() {
             guard endGlyph > startGlyph else { return }
             let glyphs = NSRange(location: startGlyph, length: endGlyph - startGlyph)
             let characters = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
@@ -582,14 +670,14 @@ private final class ReaderCurlDocument {
         manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) {
             rect, _, _, glyphs, _ in
             if endGlyph > startGlyph, rect.maxY - startY > usableHeight + 0.01 {
-                appendPage()
+                appendColumn()
                 startY = rect.minY
                 startGlyph = glyphs.location
             }
             endY = rect.maxY
             endGlyph = NSMaxRange(glyphs)
         }
-        appendPage()
+        appendColumn()
 
         if computed.isEmpty {
             computed = [.init(glyphRange: NSRange(location: 0, length: 0), characterRange: NSRange(location: 0, length: 0), offset: 0, height: 0)]
@@ -598,8 +686,14 @@ private final class ReaderCurlDocument {
         self.textStorage = storage
         self.layoutManager = manager
         self.textContainer = container
-        self.pages = computed
-        self.contentRanges = computed.map { page in
+        // A turn, a bookmark and read-aloud all refer to one complete screen.
+        let screens = stride(from: 0, to: computed.count, by: count).map { start in
+            let end = min(start + count, computed.count)
+            let range = NSUnionRange(computed[start].characterRange, computed[end - 1].characterRange)
+            return ReaderCurlPage(columns: computed[start..<end], characterRange: range)
+        }
+        self.pages = screens
+        self.contentRanges = screens.map { page in
             let start = max(page.characterRange.location - headerPrefixLength, 0)
             let end = min(page.characterRange.location + page.characterRange.length - headerPrefixLength, totalContentLength)
             return NSRange(location: start, length: max(end - start, 0))
@@ -615,6 +709,11 @@ private final class ReaderCurlDocument {
             renderedLength: textStorage.length
         )
         return pages.firstIndex { NSLocationInRange(location, $0.characterRange) } ?? (pages.count - 1)
+    }
+
+    func anchor(for position: Int, pageIndex: Int) -> Int {
+        // Int.max is the request for the last screen of the preceding chapter.
+        (0..<contentLength).contains(position) ? position : characterPosition(forPageIndex: pageIndex)
     }
 
     func characterPosition(forPageIndex index: Int) -> Int {
@@ -655,6 +754,12 @@ private final class ReaderCurlCanvasView: UIView {
         isOpaque = true
         backgroundColor = document.paperBackgroundColor
         contentMode = .redraw
+        if document.contentRanges.indices.contains(pageIndex) {
+            isAccessibilityElement = true
+            accessibilityTraits = .staticText
+            let range = document.pages[pageIndex].characterRange
+            accessibilityLabel = (document.textStorage.string as NSString).substring(with: range)
+        }
     }
 
     @available(*, unavailable)
@@ -678,20 +783,46 @@ private final class ReaderCurlCanvasView: UIView {
 
         guard document.pages.indices.contains(pageIndex) else { return }
         let page = document.pages[pageIndex]
-        guard page.glyphRange.length > 0, let ctx = UIGraphicsGetCurrentContext() else { return }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        for (index, column) in page.columns.enumerated() where column.glyphRange.length > 0 {
+            let x = document.textOriginX + CGFloat(index) * document.columnWidth
+            ctx.saveGState()
+            ctx.clip(to: CGRect(
+                x: x, y: document.textOriginY, width: document.textContainer.size.width,
+                height: min(column.height + 1, document.viewportHeight)
+            ))
+            let origin = CGPoint(x: x, y: document.textOriginY - column.offset)
+            document.layoutManager.drawBackground(forGlyphRange: column.glyphRange, at: origin)
+            document.layoutManager.drawGlyphs(forGlyphRange: column.glyphRange, at: origin)
+            ctx.restoreGState()
+        }
+    }
+}
 
-        ctx.saveGState()
-        let clipRect = CGRect(
-            x: 0,
-            y: document.textOriginY,
-            width: bounds.width,
-            height: min(page.height + 1, document.viewportHeight)
-        )
-        ctx.clip(to: clipRect)
-        let origin = CGPoint(x: document.textOriginX, y: document.textOriginY - page.offset)
-        document.layoutManager.drawBackground(forGlyphRange: page.glyphRange, at: origin)
-        document.layoutManager.drawGlyphs(forGlyphRange: page.glyphRange, at: origin)
-        ctx.restoreGState()
+@MainActor
+final class ReaderPaperBackController: UIViewController {
+    let leftIndex: Int
+    private let color: UIColor
+    private let image: UIImage?
+
+    init(leftIndex: Int, color: UIColor, image: UIImage?) {
+        self.leftIndex = leftIndex
+        self.color = color
+        self.image = image
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
+        let paper = UIImageView(image: image)
+        paper.backgroundColor = color
+        paper.contentMode = .scaleAspectFill
+        paper.clipsToBounds = true
+        paper.isOpaque = true
+        paper.accessibilityElementsHidden = true
+        view = paper
     }
 }
 

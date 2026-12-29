@@ -125,6 +125,82 @@ final class ReaderPagingGeometryTests: XCTestCase {
         XCTAssertTrue(mask.intersection(view.bounds).contains(heading))
     }
 
+    func testSpreadUsesAvailableWindowAndFontSize() {
+        func layout(_ w: CGFloat, _ h: CGFloat, font: CGFloat = 20, enabled: Bool = true) -> ReaderSpreadLayout {
+            ReaderSpreadLayout(size: CGSize(width: w, height: h), maxWidth: 760,
+                               allowsTwoColumns: enabled, fontSize: font, padding: 32)
+        }
+        XCTAssertTrue(layout(1194, 834).twoColumns)
+        XCTAssertEqual(layout(1194, 834).width, 1194)
+        XCTAssertFalse(layout(834, 1194).twoColumns)
+        XCTAssertFalse(layout(820, 600).twoColumns)
+        XCTAssertFalse(layout(1024, 768, font: 36).twoColumns)
+        XCTAssertEqual(layout(1194, 834, enabled: false).width, 760)
+    }
+
+    func testSpreadRangesAndAnchorsCoverBothColumns() throws {
+        let text = String(repeating: "一段跨栏的中文，带表情🙂和 English。雨停后沿着石板小路往前走。\n", count: 100)
+        func document(_ body: String, two: Bool) -> ReaderCurlDocument {
+            ReaderCurlDocument(configuration: pagedReader(text: body, title: "第一章", animation: 2),
+                               viewportSize: CGSize(width: two ? 1200 : 600, height: 700),
+                               columnMaxWidth: 760, twoColumns: two, paperBackgroundColor: .white,
+                               backgroundImage: nil)
+        }
+        let single = document(text, two: false)
+        let spread = document(text, two: true)
+        XCTAssertGreaterThan(spread.pages.count, 2)
+        XCTAssertEqual(spread.pages.count, (single.pages.count + 1) / 2)
+        var end = 0
+        for (index, page) in spread.pages.enumerated() {
+            let range = spread.contentRanges[index]
+            XCTAssertEqual(range.location, end)
+            end = NSMaxRange(range)
+            for (side, column) in page.columns.enumerated() {
+                XCTAssertEqual(column.characterRange, single.pages[index * 2 + side].characterRange)
+                XCTAssertLessThanOrEqual(column.height, spread.viewportHeight + 0.01)
+                let anchor = max(0, column.characterRange.location - spread.prefixLength)
+                XCTAssertEqual(spread.pageIndex(forCharacterPosition: anchor), index)
+                XCTAssertEqual(spread.anchor(for: anchor, pageIndex: index), anchor)
+            }
+        }
+        XCTAssertEqual(end, text.utf16.count)
+        XCTAssertEqual(spread.pageIndex(forCharacterPosition: Int.max), spread.pages.count - 1)
+        XCTAssertEqual(document("最后只剩一行。", two: true).pages.first?.columns.count, 1)
+    }
+
+    func testSpreadCurlFrontAndBackFollowThemeInBothDirections() throws {
+        let night = ReaderStylePreset.resolve("night")
+        XCTAssertNotEqual(night.background, UIColor.black)
+        XCTAssertEqual(ReaderStylePreset.resolve("dark").background, night.background)
+        let config = pagedReader(text: String(repeating: "文字和纸面。\n", count: 200), title: "章节", animation: 2)
+        func reader(_ color: UIColor) -> ReaderPageCurlView {
+            ReaderPageCurlView(configuration: config, paperBackgroundColor: color, backgroundImage: nil,
+                               canGoPreviousChapter: false, canGoNextChapter: false,
+                               previousChapterTitle: nil, nextChapterTitle: nil, columnMaxWidth: 760, twoColumns: true)
+        }
+        let host = ReaderCurlHostViewController()
+        let coordinator = reader(night.background).makeCoordinator()
+        coordinator.attach(to: host)
+        defer { coordinator.invalidate() }
+        host.view.frame = CGRect(x: 0, y: 0, width: 1200, height: 700)
+        let pager = try XCTUnwrap(host.children.first as? UIPageViewController)
+        for color in [night.background, ReaderStylePreset.resolve("preset5").background] {
+            coordinator.update(with: reader(color), in: host)
+            XCTAssertTrue(pager.isDoubleSided)
+            let front = try XCTUnwrap(pager.viewControllers?.first)
+            XCTAssertEqual(front.view.backgroundColor, color)
+            XCTAssertNil(coordinator.pageViewController(pager, viewControllerBefore: front))
+            let back = try XCTUnwrap(coordinator.pageViewController(pager, viewControllerAfter: front) as? ReaderPaperBackController)
+            XCTAssertEqual(back.view.backgroundColor, color)
+            let next = try XCTUnwrap(coordinator.pageViewController(pager, viewControllerAfter: back))
+            XCTAssertNotEqual(front.view.accessibilityLabel, next.view.accessibilityLabel)
+            let reverse = try XCTUnwrap(coordinator.pageViewController(pager, viewControllerBefore: next) as? ReaderPaperBackController)
+            XCTAssertEqual(reverse.view.backgroundColor, color)
+            let first = try XCTUnwrap(coordinator.pageViewController(pager, viewControllerBefore: reverse))
+            XCTAssertEqual(first.view.accessibilityLabel, front.view.accessibilityLabel)
+        }
+    }
+
     private func findTextView(_ view: UIView) -> UITextView? {
         (view as? UITextView) ?? view.subviews.lazy.compactMap(findTextView).first
     }

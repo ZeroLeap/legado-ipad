@@ -11,6 +11,8 @@
 - **安全默认加固**：默认关闭「忽略证书错误」（`ignoreCertificateErrors = false`），强制校验 HTTPS 证书；需要访问自签名/过期证书书源时仍可在「我的 → 其他设置」中手动开启。保持 **0 App Extensions / 0 额外 Entitlement / 单一 App ID**，适合 SideStore / AltStore / LiveContainer 自签安装。
 - **Android 兼容 WebDAV 备份与恢复**：入口位于「我的 → WebDAV 备份与恢复」，兼容安卓 Legado `backupYYYY-MM-DD.zip` 备份格式（书架、书源、替换净化规则、RSS 源、分组、书签），内置坚果云与 InfiniCLOUD 预设及自定义地址支持；**密码强制存于 iOS Keychain（`Security.framework`）**，绝不明文落盘，并具备同源重定向校验与 ZIP 安全边界检查。
 - **外接键盘翻页快捷键**：网文/TXT 分页与滚动阅读器、以及 Readium EPUB 阅读器均支持 `←`、`→`、`↑`、`↓`、`Space` 翻页，自动让位于搜索框/文本框/弹窗输入。
+- **网文 / TXT 横屏双栏**：在 iPad 分页模式下，横向窗口宽度达到 900 pt 且每栏能容纳约 16 个正文汉字时，默认从左栏读到右栏，翻页、书签和按页朗读均按整屏计算。竖屏、窄分屏、大字号放不下双栏或连续滚动时使用单栏。在阅读设置的「正文边距」中可关闭「宽横屏自动双栏」。
+- **阅读配色和间距**：夜间使用炭灰纸色和暖灰正文。仿真翻页的纸背沿用当前纸色或背景图片。新的默认字距为 0.02 倍字号、行距为 10 pt、段距为 8 pt，保留已经保存的个人排版设置。
 - **EPUB 横屏双页并排阅读**：基于 Readium 3.8 `EPUBPreferences.columnCount` / `spread`，在 EPUB 设置中提供「自动 / 单页 / 双页」排版模式，默认「自动」（iPad 横屏双页、竖屏单页）。
 - **iPad 原生侧边栏与自适应大屏排版**：iPad 宽屏（iPadOS 16+）自动切换原生 `NavigationSplitView` 侧边栏（iOS 15 与 iPhone 优雅回退底部 `TabView`），书架网格按屏幕宽度自适应列数，阅读排版支持调节 iPad 最大列宽（`600pt ~ 1000pt`，默认 `760pt`），并显式声明支持多窗口分屏（`UIRequiresFullScreen = false`）与四向旋转。
 - **透明云编译（GitHub Actions）**：通过 [`.github/workflows/build-ipad-ipa.yml`](.github/workflows/build-ipad-ipa.yml) 在 `macos-15` 上从源码构建未签名 arm64 `.ipa`，自动执行单元测试与 IPA 合规校验（`UIDeviceFamily`、0 `.appex`、0 `_CodeSignature`、0 `embedded.mobileprovision`），并附带 `SHA256SUMS` 发布至 [GitHub Releases](https://github.com/haywoodw04-jpg/legado-ipad/releases)。

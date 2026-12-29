@@ -2289,9 +2289,9 @@ private struct SearchScopeSheet: View {
 private struct ReadingPreferencesView: View {
     @AppStorage(EPUBReadingMode.preferenceKey) private var defaultEPUBMode = EPUBReadingMode.original
     @AppStorage("textSize") private var fontSize = 20.0
-    @AppStorage("letterSpacing") private var letterSpacing = 0.1
-    @AppStorage("lineSpacingExtra") private var lineSpacing = 12.0
-    @AppStorage("paragraphSpacing") private var paragraphSpacing = 2.0
+    @AppStorage("letterSpacing") private var letterSpacing = 0.02
+    @AppStorage("lineSpacingExtra") private var lineSpacing = 10.0
+    @AppStorage("paragraphSpacing") private var paragraphSpacing = 8.0
     @AppStorage("paragraphIndent") private var paragraphIndent = "　　"
     @AppStorage("paddingLeft") private var paddingLeft = 16.0
     @AppStorage("paddingRight") private var paddingRight = 16.0

@@ -63,14 +63,15 @@ struct ReaderView: View {
     @State private var isSavingBookmark = false
     @ScaledMetric(relativeTo: .body) private var toolbarIconSize = 21
     @AppStorage("textSize") private var fontSize = 20.0
-    @AppStorage("letterSpacing") private var letterSpacing = 0.1
-    @AppStorage("lineSpacingExtra") private var lineSpacing = 12.0
-    @AppStorage("paragraphSpacing") private var paragraphSpacing = 2.0
+    @AppStorage("letterSpacing") private var letterSpacing = 0.02
+    @AppStorage("lineSpacingExtra") private var lineSpacing = 10.0
+    @AppStorage("paragraphSpacing") private var paragraphSpacing = 8.0
     @AppStorage("paragraphIndent") private var paragraphIndent = "　　"
     @AppStorage("paddingLeft") private var paddingLeft = 16.0
     @AppStorage("paddingRight") private var paddingRight = 16.0
     @AppStorage("paddingTop") private var paddingTop = 6.0
     @AppStorage("paddingBottom") private var paddingBottom = 6.0
+    @AppStorage("ipadLandscapeColumns") private var ipadLandscapeColumns = true
     @AppStorage("ipadReadingColumnMaxWidth") private var ipadReadingColumnMaxWidth = 760.0
     @AppStorage("textBold") private var fontWeight = 0
     @AppStorage("textFont") private var fontPath = ""
@@ -99,6 +100,7 @@ struct ReaderView: View {
     @AppStorage("headerMode") private var headerMode = 0
     @AppStorage("footerMode") private var footerMode = 0
     @AppStorage("readerTheme") private var theme = "wechat"
+    @AppStorage("readerPreviousDayImage") private var previousDayImage = false
     @AppStorage("readerPreviousDayTheme") private var previousDayTheme = "wechat"
     @AppStorage("autoReadSpeed") private var autoReadSpeed = 10
     @AppStorage("ttsFollowSys") private var ttsFollowSystem = true
@@ -462,15 +464,11 @@ struct ReaderView: View {
         .onChange(of: themeMode) { _ in
             isAutoReading = false
             readerJumpPosition = nil
-            currentPage = 1
-            totalPages = 1
         }
         .onChange(of: pageAnimation) { value in
             isAutoReading = false
             saveProgress(immediate: true)
             readerJumpPosition = readerPosition
-            currentPage = 1
-            totalPages = 1
             UserDefaults.standard.set(value, forKey: "pageAnim")
             let updatedBook = model.useGlobalPageAnimation()
             saveReaderSetting(updatedBook) { $0.pageAnim = -1 }
@@ -518,20 +516,28 @@ struct ReaderView: View {
             .foregroundStyle(foregroundColor)
             .background(backgroundColor.ignoresSafeArea())
         } else {
-            VStack(spacing: 0) {
-                if headerVisible {
-                    readerTipBar(isHeader: true)
-                        .frame(maxWidth: readingColumnMaxWidth)
+            GeometryReader { geometry in
+                let spread = ReaderSpreadLayout(
+                    size: geometry.size, maxWidth: readingColumnMaxWidth,
+                    allowsTwoColumns: UIDevice.current.userInterfaceIdiom == .pad && ipadLandscapeColumns
+                        && !model.hasImageContent && pageAnimation != 3,
+                    fontSize: CGFloat(fontSize), padding: CGFloat(paddingLeft + paddingRight)
+                )
+                VStack(spacing: 0) {
+                    if headerVisible {
+                        readerTipBar(isHeader: true)
+                            .frame(maxWidth: spread.width)
+                    }
+                    readerSurface(twoColumns: spread.twoColumns)
+                        .transaction { $0.animation = nil }
+                        .allowsHitTesting(!waitingForChapter)
+                        .accessibilityHidden(waitingForChapter)
+                    readerFooter
+                        .frame(maxWidth: spread.width)
                 }
-                readerSurface
-                    .transaction { $0.animation = nil }
-                    .allowsHitTesting(!waitingForChapter)
-                    .accessibilityHidden(waitingForChapter)
-                readerFooter
-                    .frame(maxWidth: readingColumnMaxWidth)
+                .frame(maxWidth: usesFullWidthCurlSurface || spread.twoColumns ? .infinity : spread.width)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: usesFullWidthCurlSurface ? .infinity : readingColumnMaxWidth)
-            .frame(maxWidth: .infinity)
             .overlay {
                 if waitingForChapter, model.isWaitingForSource || model.onlineSourceID == nil {
                     ReaderChapterLoadingOverlay(title: model.title, foreground: foregroundColor, background: backgroundColor)
@@ -623,7 +629,7 @@ struct ReaderView: View {
         }
     }
 
-    @ViewBuilder private var readerSurface: some View {
+    @ViewBuilder private func readerSurface(twoColumns: Bool) -> some View {
         if model.hasImageContent, let chapter = model.currentChapter {
             VStack(spacing: 0) {
                 ReaderComicView(blocks: model.imageBlocks, source: model.imageSource, book: model.book, chapter: chapter,
@@ -672,7 +678,7 @@ struct ReaderView: View {
                 onOpenComments: openChapterComments,
                 pageCommandBridge: pageCommandBridge
             )
-        } else if pageAnimation == 2 && themeMode != "3" {
+        } else if usesFullWidthCurlSurface || twoColumns {
             ReaderPageCurlView(
                 configuration: readerTextConfiguration,
                 paperBackgroundColor: resolvedStyle.background,
@@ -681,8 +687,10 @@ struct ReaderView: View {
                 canGoNextChapter: model.canGoNext,
                 previousChapterTitle: model.previousChapterTitle,
                 nextChapterTitle: model.nextChapterTitle,
-                columnMaxWidth: readingColumnMaxWidth
+                columnMaxWidth: readingColumnMaxWidth,
+                twoColumns: twoColumns
             )
+            .id(usesFullWidthCurlSurface)
         } else {
             readerTextConfiguration
         }
@@ -729,7 +737,7 @@ struct ReaderView: View {
             clickActions: clickActions,
             backgroundColor: activeBackgroundImage == nil ? resolvedStyle.background : .clear,
             foregroundColor: resolvedStyle.foreground,
-            requestedPosition: pageAnimation == 3 ? readerPosition : model.requestedPosition,
+            requestedPosition: model.hasLoadedCurrentChapter || pageAnimation == 3 ? readerPosition : model.requestedPosition,
             jumpPosition: readerJumpPosition,
             renderRevision: readerRenderRevision,
             readerPosition: $readerPosition,
@@ -897,6 +905,7 @@ struct ReaderView: View {
                 showDivider: isHeader ? showHeaderLine : showFooterLine,
                 isHeader: isHeader
             )
+            .opacity(0.72)
             .padding(.top, isHeader ? headerPaddingTop : footerPaddingTop)
             .padding(.bottom, isHeader ? headerPaddingBottom : footerPaddingBottom)
         }
@@ -1158,8 +1167,12 @@ struct ReaderView: View {
     private func toggleNightTheme() {
         if resolvedStyle.id == "night" {
             theme = previousDayTheme == "night" ? "wechat" : previousDayTheme
+            useBackgroundImage = previousDayImage
+            previousDayImage = false
         } else {
             previousDayTheme = resolvedStyle.id
+            previousDayImage = useBackgroundImage
+            useBackgroundImage = false
             theme = "night"
         }
     }
@@ -1222,6 +1235,7 @@ struct ReaderView: View {
     }
 
     private func pageDidChange() {
+        readerJumpPosition = nil
         saveProgress()
         guard enableReadRecord else { return }
         Task { await activity.checkpoint(book) }
@@ -1319,7 +1333,7 @@ struct ReaderView: View {
                             .font(.subheadline)
                         Spacer(minLength: 8)
                         readerChoiceChip("紧凑", selected: lineSpacing <= 7) { lineSpacing = 6 }
-                        readerChoiceChip("标准", selected: lineSpacing > 7 && lineSpacing < 18) { lineSpacing = 12 }
+                        readerChoiceChip("标准", selected: lineSpacing > 7 && lineSpacing < 18) { lineSpacing = 10 }
                         readerChoiceChip("宽松", selected: lineSpacing >= 18) { lineSpacing = 22 }
                     }
                     Toggle("两端对齐", isOn: $fullJustify)
@@ -1332,6 +1346,7 @@ struct ReaderView: View {
                                 let isSelected = resolvedStyle.id == preset.id && activeBackgroundImage == nil
                                 Button {
                                     useBackgroundImage = false
+                                    previousDayImage = false
                                     theme = preset.id
                                 } label: {
                                     VStack(spacing: 6) {
@@ -1488,6 +1503,12 @@ struct ReaderView: View {
 
                 Section("正文边距") {
                     if UIDevice.current.userInterfaceIdiom == .pad {
+                        if pageAnimation != 3 {
+                            Toggle("宽横屏自动双栏", isOn: $ipadLandscapeColumns)
+                            Text("从左栏读到右栏，每次翻一整屏。窗口变窄或字号过大时自动切回单栏。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         valueSlider("iPad 最大列宽", value: $ipadReadingColumnMaxWidth, range: 600...1000, step: 20, format: { "\(Int($0)) pt" })
                     }
                     valueSlider("左边距", value: $paddingLeft, range: 0...100, format: { "\(Int($0))" })
