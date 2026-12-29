@@ -201,6 +201,43 @@ final class ReaderPagingGeometryTests: XCTestCase {
         }
     }
 
+    func testSpreadAnimatedPageCommandsKeepFrontVisible() async throws {
+        var current = 1
+        let text = (1...200).map { "第\($0)行，左右栏翻页测试。" }.joined(separator: "\n")
+        let config = pagedReader(text: text, title: "测试", animation: 2,
+                                 currentPage: Binding(get: { current }, set: { current = $0 }))
+        let reader = ReaderPageCurlView(
+            configuration: config, paperBackgroundColor: .darkGray, backgroundImage: nil,
+            canGoPreviousChapter: false, canGoNextChapter: false,
+            previousChapterTitle: nil, nextChapterTitle: nil, columnMaxWidth: 760, twoColumns: true
+        )
+        let coordinator = reader.makeCoordinator()
+        let host = ReaderCurlHostViewController()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1200, height: 700))
+        coordinator.attach(to: host)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            coordinator.invalidate()
+            window.isHidden = true
+        }
+        host.view.layoutIfNeeded()
+        coordinator.update(with: reader, in: host)
+        let pager = try XCTUnwrap(host.children.first as? UIPageViewController)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let first = try XCTUnwrap(pager.viewControllers?.first?.view.accessibilityLabel)
+        for direction in [1, -1] {
+            coordinator.turnPage(direction)
+            let target = direction == 1 ? 2 : 1
+            for _ in 0..<80 where current != target {
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+            XCTAssertEqual(current, target)
+            let visible = try XCTUnwrap(pager.viewControllers?.first?.view.accessibilityLabel)
+            XCTAssertEqual(visible == first, direction == -1)
+        }
+    }
+
     private func findTextView(_ view: UIView) -> UITextView? {
         (view as? UITextView) ?? view.subviews.lazy.compactMap(findTextView).first
     }

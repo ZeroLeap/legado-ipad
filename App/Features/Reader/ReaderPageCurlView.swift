@@ -250,7 +250,7 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
             let controller = makePageController(index: targetIndex, document: built)
             // Flush UIPageViewController's cached neighbor controllers before resetting
             // non-animated state so chapter/style changes never show stale pages.
-            show(controller, at: targetIndex, in: pageVC)
+            show(controller, in: pageVC)
             reportMetrics(document: built, pageIndex: targetIndex, notifyPageChanged: false, resetChapter: resetChapter)
         }
 
@@ -268,17 +268,22 @@ struct ReaderPageCurlView: UIViewControllerRepresentable {
             pageVC.view.isUserInteractionEnabled = true
             currentPageIndex = targetIndex
             let controller = makePageController(index: targetIndex, document: document)
-            show(controller, at: targetIndex, in: pageVC)
+            show(controller, in: pageVC)
             reportMetrics(document: document, pageIndex: targetIndex, notifyPageChanged: true, resetChapter: false)
         }
 
-        private func show(_ front: UIViewController, at index: Int, in pageVC: UIPageViewController) {
+        private func show(_ front: UIViewController, in pageVC: UIPageViewController) {
+            // A nonanimated reset at the leading spine takes exactly one visible
+            // controller. The second face belongs only to an animated turn.
             if parent.curls {
                 pageVC.dataSource = nil
+                pageVC.isDoubleSided = false
+            }
+            pageVC.setViewControllers([front], direction: .forward, animated: false)
+            if parent.curls {
+                pageVC.isDoubleSided = true
                 pageVC.dataSource = self
             }
-            let faces = parent.curls ? [front, makeBack(after: index - 1)] : [front]
-            pageVC.setViewControllers(faces, direction: .forward, animated: false)
         }
 
         private func makeBack(after index: Int) -> ReaderPaperBackController {
